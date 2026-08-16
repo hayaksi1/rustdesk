@@ -16,6 +16,11 @@ pub mod client {
     const EVDEV_MOUSE_LEFT: i32 = 272;
     const EVDEV_MOUSE_RIGHT: i32 = 273;
     const EVDEV_MOUSE_MIDDLE: i32 = 274;
+    // Back/forward are reported by physical mice as BTN_SIDE/BTN_EXTRA, which
+    // compositors translate to buttons 8/9 -- the codes applications act on.
+    // BTN_BACK/BTN_FORWARD (0x116/0x115) become buttons 11/10 and are ignored.
+    const EVDEV_MOUSE_SIDE: i32 = 275;
+    const EVDEV_MOUSE_EXTRA: i32 = 276;
 
     const PRESSED_DOWN_STATE: u32 = 1;
     const PRESSED_UP_STATE: u32 = 0;
@@ -363,7 +368,7 @@ pub mod client {
 
     #[cfg(test)]
     mod tests {
-        use super::desktop_is_niri;
+        use super::{desktop_is_niri, evdev_button_code, MouseButton};
 
         #[test]
         fn detects_niri_in_desktop_list() {
@@ -371,6 +376,30 @@ pub mod client {
             assert!(desktop_is_niri("NIRI"));
             assert!(desktop_is_niri("GNOME:niri"));
             assert!(!desktop_is_niri("GNOME"));
+        }
+
+        #[test]
+        fn maps_primary_buttons_to_evdev_codes() {
+            assert_eq!(evdev_button_code(MouseButton::Left), Some(272));
+            assert_eq!(evdev_button_code(MouseButton::Right), Some(273));
+            assert_eq!(evdev_button_code(MouseButton::Middle), Some(274));
+        }
+
+        // Back/forward must land on BTN_SIDE/BTN_EXTRA: those are the codes
+        // compositors turn into buttons 8/9, which applications treat as
+        // back/forward. BTN_BACK/BTN_FORWARD (0x116/0x115) would not work.
+        #[test]
+        fn maps_side_buttons_to_btn_side_and_btn_extra() {
+            assert_eq!(evdev_button_code(MouseButton::Back), Some(0x113));
+            assert_eq!(evdev_button_code(MouseButton::Forward), Some(0x114));
+        }
+
+        #[test]
+        fn scroll_pseudo_buttons_have_no_button_code() {
+            assert_eq!(evdev_button_code(MouseButton::ScrollUp), None);
+            assert_eq!(evdev_button_code(MouseButton::ScrollDown), None);
+            assert_eq!(evdev_button_code(MouseButton::ScrollLeft), None);
+            assert_eq!(evdev_button_code(MouseButton::ScrollRight), None);
         }
     }
 
@@ -613,6 +642,28 @@ pub mod client {
         Ok(())
     }
 
+    /// Evdev button code the portal should be told about for `button`.
+    ///
+    /// Returns `None` for the scroll pseudo-buttons, which the portal handles
+    /// through `notify_pointer_axis` rather than as button presses.
+    ///
+    /// Matched exhaustively on purpose: a new `MouseButton` variant must fail
+    /// to compile here rather than be silently dropped, which is how back and
+    /// forward went unhandled.
+    fn evdev_button_code(button: MouseButton) -> Option<i32> {
+        Some(match button {
+            MouseButton::Left => EVDEV_MOUSE_LEFT,
+            MouseButton::Right => EVDEV_MOUSE_RIGHT,
+            MouseButton::Middle => EVDEV_MOUSE_MIDDLE,
+            MouseButton::Back => EVDEV_MOUSE_SIDE,
+            MouseButton::Forward => EVDEV_MOUSE_EXTRA,
+            MouseButton::ScrollUp
+            | MouseButton::ScrollDown
+            | MouseButton::ScrollLeft
+            | MouseButton::ScrollRight => return None,
+        })
+    }
+
     fn handle_mouse(
         down: bool,
         button: MouseButton,
@@ -620,13 +671,9 @@ pub mod client {
         session: &Path<'static>,
     ) {
         let portal = get_portal(&conn);
-        let but_key = match button {
-            MouseButton::Left => EVDEV_MOUSE_LEFT,
-            MouseButton::Right => EVDEV_MOUSE_RIGHT,
-            MouseButton::Middle => EVDEV_MOUSE_MIDDLE,
-            _ => {
-                return;
-            }
+        let but_key = match evdev_button_code(button) {
+            Some(code) => code,
+            None => return,
         };
         let state: u32 = if down {
             PRESSED_DOWN_STATE

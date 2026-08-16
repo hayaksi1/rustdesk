@@ -719,6 +719,87 @@ pub mod service {
         }
     }
 
+    /// uinput button to emit for an enigo button.
+    ///
+    /// Back/forward become `BTN_SIDE`/`BTN_EXTRA` because that is what physical
+    /// mice report for their thumb buttons, and what X11 and Wayland
+    /// compositors translate into buttons 8 and 9 -- the codes applications
+    /// actually act on. `BTN_BACK`/`BTN_FORWARD` become buttons 11/10 instead
+    /// and are ignored by nearly everything, so they are deliberately not used.
+    /// This also keeps the uinput backend consistent with the X11 one, which
+    /// maps `Back`/`Forward` to buttons 8/9 (libs/enigo/src/linux/xdo.rs).
+    ///
+    /// Returns `None` for the scroll pseudo-buttons, which arrive as
+    /// `DataMouse::ScrollX`/`ScrollY` instead.
+    ///
+    /// Matched exhaustively on purpose: a new `enigo::MouseButton` variant must
+    /// fail to compile here rather than be silently swallowed, which is how
+    /// back and forward went unhandled.
+    fn to_mouce_button(button: &enigo::MouseButton) -> Option<mouce::MouseButton> {
+        Some(match button {
+            enigo::MouseButton::Left => mouce::MouseButton::Left,
+            enigo::MouseButton::Middle => mouce::MouseButton::Middle,
+            enigo::MouseButton::Right => mouce::MouseButton::Right,
+            enigo::MouseButton::Back => mouce::MouseButton::Side,
+            enigo::MouseButton::Forward => mouce::MouseButton::Extra,
+            enigo::MouseButton::ScrollUp
+            | enigo::MouseButton::ScrollDown
+            | enigo::MouseButton::ScrollLeft
+            | enigo::MouseButton::ScrollRight => return None,
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        // `mouce` lives one level up, alongside `service`.
+        use super::super::mouce;
+        use super::to_mouce_button;
+
+        #[test]
+        fn maps_primary_buttons() {
+            assert!(matches!(
+                to_mouce_button(&enigo::MouseButton::Left),
+                Some(mouce::MouseButton::Left)
+            ));
+            assert!(matches!(
+                to_mouce_button(&enigo::MouseButton::Middle),
+                Some(mouce::MouseButton::Middle)
+            ));
+            assert!(matches!(
+                to_mouce_button(&enigo::MouseButton::Right),
+                Some(mouce::MouseButton::Right)
+            ));
+        }
+
+        // Back/forward must reach the peer as BTN_SIDE/BTN_EXTRA: those are the
+        // codes X11 and Wayland turn into buttons 8/9, which applications treat
+        // as back/forward. BTN_BACK/BTN_FORWARD would become 11/10 and do
+        // nothing. Before this mapping existed both buttons were dropped.
+        #[test]
+        fn maps_side_buttons_to_side_and_extra() {
+            assert!(matches!(
+                to_mouce_button(&enigo::MouseButton::Back),
+                Some(mouce::MouseButton::Side)
+            ));
+            assert!(matches!(
+                to_mouce_button(&enigo::MouseButton::Forward),
+                Some(mouce::MouseButton::Extra)
+            ));
+        }
+
+        #[test]
+        fn scroll_pseudo_buttons_are_not_button_presses() {
+            for button in [
+                enigo::MouseButton::ScrollUp,
+                enigo::MouseButton::ScrollDown,
+                enigo::MouseButton::ScrollLeft,
+                enigo::MouseButton::ScrollRight,
+            ] {
+                assert!(to_mouce_button(&button).is_none());
+            }
+        }
+    }
+
     fn handle_mouse(mouse: &mut mouce::UInputMouseManager, data: &DataMouse) {
         log::trace!("handle_mouse {:?}", &data);
         match data {
@@ -729,35 +810,23 @@ pub mod service {
                 allow_err!(mouse.move_relative(*x, *y))
             }
             DataMouse::Down(button) => {
-                let btn = match button {
-                    enigo::MouseButton::Left => mouce::MouseButton::Left,
-                    enigo::MouseButton::Middle => mouce::MouseButton::Middle,
-                    enigo::MouseButton::Right => mouce::MouseButton::Right,
-                    _ => {
-                        return;
-                    }
+                let btn = match to_mouce_button(button) {
+                    Some(btn) => btn,
+                    None => return,
                 };
                 allow_err!(mouse.press_button(&btn))
             }
             DataMouse::Up(button) => {
-                let btn = match button {
-                    enigo::MouseButton::Left => mouce::MouseButton::Left,
-                    enigo::MouseButton::Middle => mouce::MouseButton::Middle,
-                    enigo::MouseButton::Right => mouce::MouseButton::Right,
-                    _ => {
-                        return;
-                    }
+                let btn = match to_mouce_button(button) {
+                    Some(btn) => btn,
+                    None => return,
                 };
                 allow_err!(mouse.release_button(&btn))
             }
             DataMouse::Click(button) => {
-                let btn = match button {
-                    enigo::MouseButton::Left => mouce::MouseButton::Left,
-                    enigo::MouseButton::Middle => mouce::MouseButton::Middle,
-                    enigo::MouseButton::Right => mouce::MouseButton::Right,
-                    _ => {
-                        return;
-                    }
+                let btn = match to_mouce_button(button) {
+                    Some(btn) => btn,
+                    None => return,
                 };
                 allow_err!(mouse.click_button(&btn))
             }
@@ -1163,6 +1232,16 @@ mod mouce {
                 ioctl(fd, UI_SET_KEYBIT, BTN_LEFT);
                 ioctl(fd, UI_SET_KEYBIT, BTN_RIGHT);
                 ioctl(fd, UI_SET_KEYBIT, BTN_MIDDLE);
+                // The kernel drops EV_KEY events whose code the device did not
+                // declare here, so every button `map_btn` can emit must be
+                // registered or it is silently swallowed. Side/Extra carry
+                // back/forward; the rest are declared so `map_btn` stays
+                // exhaustively backed.
+                ioctl(fd, UI_SET_KEYBIT, BTN_SIDE);
+                ioctl(fd, UI_SET_KEYBIT, BTN_EXTRA);
+                ioctl(fd, UI_SET_KEYBIT, BTN_FORWARD);
+                ioctl(fd, UI_SET_KEYBIT, BTN_BACK);
+                ioctl(fd, UI_SET_KEYBIT, BTN_TASK);
 
                 // For mouse movement
                 ioctl(fd, UI_SET_EVBIT, EV_ABS);
